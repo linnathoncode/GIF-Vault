@@ -10,6 +10,7 @@ import { applyStaticI18n, initializeI18n } from "../../lib/i18n.js";
 import {
   MESSAGE_TYPES,
   isRuntimeMessage,
+  isTrustedRuntimeSender,
 } from "../../lib/protocol.js";
 import { withTimeout } from "../../lib/async.js";
 import {
@@ -84,10 +85,6 @@ const INTERACTIVE_REFS = [
   "tabFavoritesBtn",
   "themeToggleBtn",
 ];
-
-function isTrustedRuntimeSender(sender) {
-  return sender?.id === chrome.runtime.id;
-}
 
 function isVaultUpdatedMessage(message) {
   if (

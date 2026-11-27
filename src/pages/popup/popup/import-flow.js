@@ -6,6 +6,7 @@ import {
   isTwitterUrl,
 } from "../../../background/media-resolver/shared.js";
 import { safeLog } from "../../../lib/log.js";
+import { mediaTooLargeMessage, resolveMaxDownloadBytes } from "../../../lib/media-limits.js";
 import { UI_MESSAGES } from "../../../lib/messages.js";
 import { getRuntimeConfig, normalizeRuntimeConfig } from "../../../lib/runtime-config.js";
 import {
@@ -83,8 +84,8 @@ export async function prepareClipboardImport(input, tip) {
 
 function isTweetUrl(rawUrl) {
   try {
-    const host = new URL(rawUrl).host.toLowerCase();
-    return host.includes("x.com") || host.includes("twitter.com");
+    const host = new URL(rawUrl).host;
+    return hostMatches(host, "x.com") || hostMatches(host, "twitter.com");
   } catch {
     return false;
   }
@@ -156,19 +157,6 @@ function getLocalPathHint(file) {
     return relativePath;
   }
   return "";
-}
-
-function resolveMaxDownloadBytes(gifConversionConfig) {
-  const mb = Number(gifConversionConfig?.maxDownloadSizeMb);
-  if (!Number.isFinite(mb) || mb <= 0) {
-    return 50 * 1024 * 1024;
-  }
-  return Math.round(mb * 1024 * 1024);
-}
-
-function mediaTooLargeMessage(maxBytes) {
-  const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
-  return UI_MESSAGES.import.mediaTooLarge(maxMb);
 }
 
 function isMessageSizeExceededError(error) {

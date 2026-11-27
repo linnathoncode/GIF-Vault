@@ -3,6 +3,9 @@ const MESSAGE_TYPES = {
   importUrl: "IMPORT_URL",
   importProgress: "IMPORT_PROGRESS",
   offscreenCancelConversion: "OFFSCREEN_CANCEL_CONVERSION",
+  offscreenConvertMp4: "OFFSCREEN_CONVERT_MP4",
+  offscreenPrewarm: "OFFSCREEN_PREWARM",
+  offscreenProbeVideoDuration: "OFFSCREEN_PROBE_VIDEO_DURATION",
   resolveMediaUrl: "RESOLVE_MEDIA_URL",
   terminateImport: "TERMINATE_IMPORT",
   vaultUpdated: "VAULT_UPDATED",
@@ -17,6 +20,11 @@ const IMPORT_ERROR_CODES = {
 
 function isRuntimeMessage(message) {
   return Boolean(message) && typeof message === "object" && !Array.isArray(message);
+}
+
+/** Only this extension's own pages and workers may drive it over chrome.runtime. */
+function isTrustedRuntimeSender(sender) {
+  return Boolean(sender && sender.id === chrome.runtime.id);
 }
 
 function createImportError(code, message) {
@@ -34,6 +42,7 @@ export {
   MESSAGE_TYPES,
   IMPORT_ERROR_CODES,
   isRuntimeMessage,
+  isTrustedRuntimeSender,
   createImportError,
   getImportErrorCode,
 };

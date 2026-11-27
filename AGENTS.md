@@ -68,6 +68,9 @@ Core capabilities:
 - `src/pages/transfer/`: Dedicated Import & Backup page. It processes the selected URL or file import method as a sequential queue and provides portable vault backup controls.
 - `src/lib/`: Shared helpers (`async.js`, `db.js`, `theme.js`, `ui.js`, `log.js`, `runtime-config.js`, `messages.js`, `protocol.js`, `page-lifecycle.js`). `db.js` also provides atomic batch saves for vault restores.
 - `src/lib/vault-backup.js`: Portable backup serialization and full-file validation before restore writes.
+- `src/lib/protocol.js`: Single source for runtime message types (including the `OFFSCREEN_*` messages) and `isTrustedRuntimeSender`; never inline message-type strings.
+- `src/lib/byte-transport.js`: Serialized-byte wire format and runtime message size budget shared by the background worker and the offscreen document.
+- `src/lib/media-limits.js`: Max download/output size and the "too large" message, shared by popup, importer and offscreen converter.
 - `src/assets/icons/app/`: Manifest/action PNG icon sizes.
 - `src/assets/icons/brand/`: In-page SVG logos.
 

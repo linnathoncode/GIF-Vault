@@ -6,6 +6,7 @@ import {
   MESSAGE_TYPES,
   IMPORT_ERROR_CODES,
   isRuntimeMessage,
+  isTrustedRuntimeSender,
   getImportErrorCode,
 } from "../lib/protocol.js";
 import {
@@ -52,79 +53,24 @@ async function updateContextMenuTitle() {
   }
 }
 
-function createContextMenuSafely() {
-  return new Promise((resolve, reject) => {
-    try {
-      chrome.contextMenus.create(
-        {
-          id: CONTEXT_MENU.addToVaultId,
-          title: UI_MESSAGES.serviceWorker.contextMenuAddToVault,
-          contexts: ["image", "video"],
-        },
-        () => {
-          const runtimeError = chrome.runtime?.lastError;
-          if (!runtimeError) {
-            resolve();
-            return;
-          }
-          const errorMessage = String(runtimeError.message || "");
-          if (
-            errorMessage
-              .toLowerCase()
-              .includes(CONTEXT_MENU_DUPLICATE_ID_FRAGMENT)
-          ) {
-            resolve();
-            return;
-          }
-          reject(new Error(errorMessage || "Failed to create context menu"));
-        },
-      );
-    } catch (error) {
-      const errorMessage = String(error?.message || "");
-      if (
-        errorMessage.toLowerCase().includes(CONTEXT_MENU_DUPLICATE_ID_FRAGMENT)
-      ) {
-        resolve();
-        return;
-      }
-      reject(error);
-    }
-  });
+function isDuplicateMenuIdError(message) {
+  return String(message || "").toLowerCase().includes(CONTEXT_MENU_DUPLICATE_ID_FRAGMENT);
 }
 
-function createInstagramPageContextMenuSafely() {
+/** Creates a context menu entry; an entry that already exists counts as success. */
+function createContextMenuSafely(properties) {
   return new Promise((resolve, reject) => {
     try {
-      chrome.contextMenus.create(
-        {
-          id: CONTEXT_MENU.addToVaultInstagramPageId,
-          title: UI_MESSAGES.serviceWorker.contextMenuAddToVault,
-          contexts: ["page"],
-          documentUrlPatterns: ["https://*.instagram.com/*"],
-        },
-        () => {
-          const runtimeError = chrome.runtime?.lastError;
-          if (!runtimeError) {
-            resolve();
-            return;
-          }
-          const errorMessage = String(runtimeError.message || "");
-          if (
-            errorMessage
-              .toLowerCase()
-              .includes(CONTEXT_MENU_DUPLICATE_ID_FRAGMENT)
-          ) {
-            resolve();
-            return;
-          }
-          reject(new Error(errorMessage || "Failed to create context menu"));
-        },
-      );
+      chrome.contextMenus.create(properties, () => {
+        const errorMessage = String(chrome.runtime?.lastError?.message ?? "");
+        if (!chrome.runtime?.lastError || isDuplicateMenuIdError(errorMessage)) {
+          resolve();
+          return;
+        }
+        reject(new Error(errorMessage || "Failed to create context menu"));
+      });
     } catch (error) {
-      const errorMessage = String(error?.message || "");
-      if (
-        errorMessage.toLowerCase().includes(CONTEXT_MENU_DUPLICATE_ID_FRAGMENT)
-      ) {
+      if (isDuplicateMenuIdError(error?.message)) {
         resolve();
         return;
       }
@@ -135,16 +81,21 @@ function createInstagramPageContextMenuSafely() {
 
 void ensureLocaleReady();
 
-function isTrustedRuntimeSender(sender) {
-  return sender?.id === chrome.runtime.id;
-}
-
 // Service worker lifecycle and browser event wiring.
 chrome.runtime.onInstalled.addListener(() => {
   void (async () => {
     await ensureLocaleReady();
-    await createContextMenuSafely();
-    await createInstagramPageContextMenuSafely();
+    await createContextMenuSafely({
+      id: CONTEXT_MENU.addToVaultId,
+      title: UI_MESSAGES.serviceWorker.contextMenuAddToVault,
+      contexts: ["image", "video"],
+    });
+    await createContextMenuSafely({
+      id: CONTEXT_MENU.addToVaultInstagramPageId,
+      title: UI_MESSAGES.serviceWorker.contextMenuAddToVault,
+      contexts: ["page"],
+      documentUrlPatterns: ["https://*.instagram.com/*"],
+    });
   })();
 });
 

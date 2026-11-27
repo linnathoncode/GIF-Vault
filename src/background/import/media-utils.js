@@ -5,6 +5,8 @@
  */
 import { UI_MESSAGES } from "../../lib/messages.js";
 import { IMPORT_ERROR_CODES, createImportError } from "../../lib/protocol.js";
+import { deserializeSerializedByteObject } from "../../lib/byte-transport.js";
+import { mediaTooLargeMessage, resolveMaxDownloadBytes } from "../../lib/media-limits.js";
 
 const SNIFF_BYTES_LENGTH = 16;
 
@@ -65,79 +67,6 @@ function base64ToUint8(base64) {
   } catch {
     return new Uint8Array();
   }
-}
-
-function parseSerializedByteObjectMeta(value) {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    value instanceof Blob
-  ) {
-    return null;
-  }
-
-  const hasExplicitLength = Object.prototype.hasOwnProperty.call(value, "length");
-  const explicitLength = hasExplicitLength ? Number(value.length) : -1;
-  if (hasExplicitLength && (!Number.isInteger(explicitLength) || explicitLength < 0)) {
-    return null;
-  }
-
-  const allowedMetaKeys = new Set([
-    "length",
-    "byteLength",
-    "byteOffset",
-    "BYTES_PER_ELEMENT",
-    "buffer",
-  ]);
-  let byteEntryCount = 0;
-  let maxIndex = -1;
-  for (const [key, byteValue] of Object.entries(value)) {
-    if (allowedMetaKeys.has(key)) {
-      continue;
-    }
-    if (!/^(0|[1-9]\d*)$/.test(key)) {
-      return null;
-    }
-    const index = Number(key);
-    if (!Number.isInteger(byteValue) || byteValue < 0 || byteValue > 255) {
-      return null;
-    }
-    byteEntryCount += 1;
-    maxIndex = Math.max(maxIndex, index);
-  }
-
-  if (hasExplicitLength) {
-    if (explicitLength === 0) {
-      return byteEntryCount === 0 ? { length: 0 } : null;
-    }
-    if (byteEntryCount !== explicitLength || maxIndex !== explicitLength - 1) {
-      return null;
-    }
-    return { length: explicitLength };
-  }
-
-  if (byteEntryCount === 0) {
-    return null;
-  }
-  const inferredLength = maxIndex + 1;
-  if (byteEntryCount !== inferredLength) {
-    return null;
-  }
-  return { length: inferredLength };
-}
-
-function deserializeSerializedByteObject(value) {
-  const meta = parseSerializedByteObjectMeta(value);
-  if (!meta) {
-    return null;
-  }
-
-  const bytes = new Uint8Array(meta.length);
-  for (let i = 0; i < meta.length; i += 1) {
-    bytes[i] = Number(value[i] || 0);
-  }
-  return bytes;
 }
 
 function normalizeSingleLocalFile(file) {
@@ -229,19 +158,6 @@ function materializeLocalFileBlob(localFile, maxBytes) {
   return new Blob([bytes], {
     type: mimeType || "application/octet-stream",
   });
-}
-
-function resolveMaxDownloadBytes(gifConversionConfig) {
-  const mb = Number(gifConversionConfig?.maxDownloadSizeMb);
-  if (!Number.isFinite(mb) || mb <= 0) {
-    return 50 * 1024 * 1024;
-  }
-  return Math.round(mb * 1024 * 1024);
-}
-
-function mediaTooLargeMessage(maxBytes) {
-  const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
-  return UI_MESSAGES.import.mediaTooLarge(maxMb);
 }
 
 function normalizeResolvedHints(resolvedMediaUrlHint) {
