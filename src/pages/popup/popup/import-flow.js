@@ -84,7 +84,7 @@ export async function prepareClipboardImport(input, tip) {
 
 function isTweetUrl(rawUrl) {
   try {
-    const host = new URL(rawUrl).host;
+    const host = new URL(rawUrl).hostname;
     return hostMatches(host, "x.com") || hostMatches(host, "twitter.com");
   } catch {
     return false;
