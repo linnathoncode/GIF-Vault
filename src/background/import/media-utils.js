@@ -5,7 +5,7 @@
  */
 import { UI_MESSAGES } from "../../lib/messages.js";
 import { IMPORT_ERROR_CODES, createImportError } from "../../lib/protocol.js";
-import { deserializeSerializedByteObject } from "../../lib/byte-transport.js";
+import { base64ToBytes, deserializeSerializedByteObject } from "../../lib/byte-transport.js";
 import { mediaTooLargeMessage, resolveMaxDownloadBytes } from "../../lib/media-limits.js";
 
 const SNIFF_BYTES_LENGTH = 16;
@@ -58,12 +58,7 @@ function isBlobLike(value) {
 
 function base64ToUint8(base64) {
   try {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
+    return base64ToBytes(base64);
   } catch {
     return new Uint8Array();
   }

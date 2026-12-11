@@ -6,7 +6,9 @@ import { initializeI18n } from "../lib/i18n.js";
 import { MESSAGE_TYPES, isRuntimeMessage, isTrustedRuntimeSender } from "../lib/protocol.js";
 import {
   RUNTIME_MESSAGE_SAFE_MAX_BYTES,
-  deserializeSerializedByteObject,
+  bytesToBase64,
+  decodeBytesFromMessage,
+  isBase64BytePayload,
   isSerializedByteObject,
 } from "../lib/byte-transport.js";
 import { mediaTooLargeMessage } from "../lib/media-limits.js";
@@ -32,6 +34,7 @@ ffmpeg.on("log", ({ message }) => {
 function isBinaryInput(value) {
   return (
     value == null ||
+    isBase64BytePayload(value) ||
     isSerializedByteObject(value) ||
     value instanceof Uint8Array ||
     value instanceof ArrayBuffer ||
@@ -259,7 +262,7 @@ async function convertMp4ToGif(message) {
         throw new Error(mediaTooLargeMessage(maxOutputBytes));
       }
 
-      const gifBase64 = uint8ToBase64(outputData);
+      const gifBase64 = bytesToBase64(outputData);
       await safeLog("offscreen", "ffmpeg conversion finished", {
         requestId: String(message?.requestId || ""),
         attempt,
@@ -355,7 +358,7 @@ async function getInputData(message) {
       inputBytes.byteLength,
     );
   }
-  const deserializedBytes = deserializeSerializedByteObject(inputBytes);
+  const deserializedBytes = decodeBytesFromMessage(inputBytes);
   if (deserializedBytes) {
     return deserializedBytes;
   }
@@ -430,15 +433,6 @@ function buildConversionFilter(profile) {
   return `fps=${profile.fps},scale=${scaleFilter},split[s0][s1];[s0]palettegen=max_colors=${profile.maxColors}:stats_mode=full[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`;
 }
 
-function uint8ToBase64(bytes) {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-}
 
 function resolveImportProgressText(messageKey, messageArgs) {
   const template = UI_MESSAGES.import?.[messageKey];

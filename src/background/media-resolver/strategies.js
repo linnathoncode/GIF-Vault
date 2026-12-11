@@ -48,9 +48,17 @@ async function resolveHtmlEmbedUrls(pageUrl) {
   return candidates;
 }
 
+// Resolver lookups are small pages and JSON; a stalled one used to hold the import lock
+// until the user cancelled by hand.
+const RESOLVE_TIMEOUT_MS = 15_000;
+const resolveSignal = () =>
+  typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(RESOLVE_TIMEOUT_MS) : undefined;
+
 async function expandUrl(rawUrl) {
   try {
-    const response = await fetch(rawUrl);
+    const response = await fetch(rawUrl, { signal: resolveSignal() });
+    // Only the final URL after redirects is needed; don't download the body.
+    void response.body?.cancel().catch(() => {});
     return response.url || rawUrl;
   } catch {
     return rawUrl;
@@ -60,8 +68,9 @@ async function expandUrl(rawUrl) {
 async function resolveFromSyndication(tweetId) {
   try {
     const endpoint = `https://cdn.syndication.twimg.com/tweet-result?id=${tweetId}&lang=en`;
-    const response = await fetch(endpoint);
+    const response = await fetch(endpoint, { signal: resolveSignal() });
     if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
       return [];
     }
 
@@ -116,7 +125,8 @@ async function resolveFromPages(tweetId, originalUrl) {
 
 async function fetchText(url) {
   try {
-    const response = await fetch(url);
+    // Non-ok pages are still read: some error pages embed the media URLs.
+    const response = await fetch(url, { signal: resolveSignal() });
     return await response.text();
   } catch {
     return "";

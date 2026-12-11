@@ -172,7 +172,7 @@ describe("popup import flow local file path", () => {
     };
   }
 
-  it("retries with serialized payload when native local file message is rejected as empty", async () => {
+  it("sends local files as base64 in one message", async () => {
     const { createPopupImportController } = await import(
       "../../src/pages/popup/popup/import-flow.js"
     );
@@ -183,17 +183,10 @@ describe("popup import flow local file path", () => {
 
     globalThis.chrome = {
       runtime: {
-        sendMessage: vi
-          .fn()
-          .mockResolvedValueOnce({
-            ok: false,
-            errorCode: "INVALID_URL",
-            error: UI_MESSAGES.popup.chooseFilesFirst,
-          })
-          .mockResolvedValueOnce({
-            ok: true,
-            result: { importedCount: 1, convertedCount: 0 },
-          }),
+        sendMessage: vi.fn().mockResolvedValueOnce({
+          ok: true,
+          result: { importedCount: 1, convertedCount: 0 },
+        }),
       },
       permissions: {
         contains: vi.fn(async () => true),
@@ -208,12 +201,9 @@ describe("popup import flow local file path", () => {
     await controller.importFiles([file]);
 
     const calls = globalThis.chrome.runtime.sendMessage.mock.calls;
-    expect(calls).toHaveLength(2);
-    expect(Array.isArray(calls[0][0].files)).toBe(true);
-    expect(calls[0][0].files[0]).toBe(file);
-    expect(calls[1][0].files[0]).toHaveProperty("bytesBase64");
-    expect(typeof calls[1][0].files[0].bytesBase64).toBe("string");
-    expect(calls[1][0].files[0].bytesBase64.length).toBeGreaterThan(0);
+    // File objects do not survive JSON-serialized runtime messages, so there is no doomed first try.
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0].files[0].bytesBase64).toBe("R0lGOA==");
     expect(harness.statusController.setImportSuccessState).toHaveBeenCalledTimes(1);
     expect(harness.syncImportUiState).toHaveBeenCalled();
   });

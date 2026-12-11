@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>GIF Vault IndexedDB bench</title>
+<pre id="out">running…</pre>
+<script type="module">
+// Real-Chromium IndexedDB timings, old db.js vs current. Serve the repo root and open /bench/idb.html.
+import * as oldDb from "./db-old.js";
+import * as newDb from "../src/lib/db.js";
+
+const details = { url: "https://example.com/" + "x".repeat(200), sizes: Array.from({ length: 40 }, (_, i) => i * 1000) };
+async function run(name, db) {
+  await db.idbClearLogs();
+  // Fill to the 500-row cap first, then time steady-state writes that each trigger a prune.
+  for (let i = 0; i < 500; i++) await db.idbLog("bench", "fill " + i, details);
+  let t0 = performance.now();
+  for (let i = 0; i < 300; i++) await db.idbLog("bench", "write " + i, details);
+  const write = (performance.now() - t0) / 300;
+  t0 = performance.now();
+  for (let i = 0; i < 20; i++) await db.idbGetLogs(100);
+  const read = (performance.now() - t0) / 20;
+  t0 = performance.now();
+  await Promise.all(Array.from({ length: 200 }, (_, i) => db.idbLog("bench", "burst " + i, details)));
+  const burst = performance.now() - t0;
+  const rows = (await db.idbGetLogs(10000)).length;
+  return `${name.padEnd(4)} log write ${write.toFixed(2).padStart(6)} ms/op   getLogs(100) ${read.toFixed(2).padStart(6)} ms   200 concurrent writes ${burst.toFixed(0).padStart(5)} ms   rows kept ${rows}`;
+}
+const lines = [];
+for (let round = 0; round < 2; round++) {
+  lines.push(await run("old", oldDb));
+  lines.push(await run("new", newDb));
+}
+document.getElementById("out").textContent = lines.join("\n");
+window.BENCH_DONE = lines;
+</script>

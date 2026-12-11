@@ -1,0 +1,4 @@
+Real Chromium (built-in browser pane), bench/idb.html, 1 KB log details, table held at the 500-row cap
+old  log write   5.48 ms/op   getLogs(100)   5.01 ms   200 concurrent writes  1018 ms
+new  log write   0.33 ms/op   getLogs(100)   2.19 ms   200 concurrent writes    61 ms
+floor: bare put in its own readwrite tx on a shared connection, no prune = 0.27 ms/op

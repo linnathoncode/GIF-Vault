@@ -6,6 +6,7 @@ import {
   isTwitterUrl,
 } from "../../../background/media-resolver/shared.js";
 import { safeLog } from "../../../lib/log.js";
+import { bytesToBase64 } from "../../../lib/byte-transport.js";
 import { mediaTooLargeMessage, resolveMaxDownloadBytes } from "../../../lib/media-limits.js";
 import { UI_MESSAGES } from "../../../lib/messages.js";
 import { getRuntimeConfig, normalizeRuntimeConfig } from "../../../lib/runtime-config.js";
@@ -134,19 +135,6 @@ function buildLocalImportSuccessMessage(importedCount, convertedCount) {
   return parts.join(" ");
 }
 
-function uint8ToBase64(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-    return "";
-  }
-  const CHUNK_SIZE = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-    const chunk = bytes.subarray(i, i + CHUNK_SIZE);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-}
-
 function getLocalPathHint(file) {
   const directPath = String(file?.path || "").trim();
   if (directPath) {
@@ -167,18 +155,6 @@ function isMessageSizeExceededError(error) {
   );
 }
 
-function shouldRetrySerializedLocalImport(response, fileCount) {
-  if (!response || response.ok || fileCount <= 0) {
-    return false;
-  }
-  const errorCode = String(response.errorCode || "").trim();
-  const errorMessage = String(response.error || "").trim();
-  return (
-    errorCode === IMPORT_ERROR_CODES.invalidUrl &&
-    errorMessage === UI_MESSAGES.popup.chooseFilesFirst
-  );
-}
-
 async function serializeLocalFilesForMessage(files) {
   const payloads = [];
   for (const file of files) {
@@ -191,7 +167,7 @@ async function serializeLocalFilesForMessage(files) {
       mimeType: String(file?.type || ""),
       byteLength: Number(file?.size || 0),
       localPath: getLocalPathHint(file),
-      bytesBase64: uint8ToBase64(bytes),
+      bytesBase64: bytes.length ? bytesToBase64(bytes) : "",
     });
   }
   return payloads;
@@ -342,13 +318,17 @@ export function createPopupImportController({
     maxBytes = 50 * 1024 * 1024,
   ) {
     try {
+      // Runtime messages are JSON-serialized, so File objects arrive as {} and the old
+      // "send Files first" attempt always failed before this base64 retry. Go straight to it.
+      const serializedFiles = await serializeLocalFilesForMessage(files);
+      if (serializedFiles.length === 0) {
+        throw new Error(UI_MESSAGES.popup.chooseFilesFirst);
+      }
       let response = null;
       try {
-        // Prefer sending native File/Blob objects to avoid expensive popup-side
-        // base64 serialization that can stall hover/interaction responsiveness.
         response = await chrome.runtime.sendMessage({
           type: MESSAGE_TYPES.importFiles,
-          files,
+          files: serializedFiles,
           requestId,
           sourceUrlHint: String(sourceUrlHint || ""),
         });
@@ -356,27 +336,7 @@ export function createPopupImportController({
         if (isMessageSizeExceededError(error)) {
           throw new Error(mediaTooLargeMessage(maxBytes));
         }
-        const serializedFiles = await serializeLocalFilesForMessage(files);
-        if (serializedFiles.length === 0) {
-          throw new Error(UI_MESSAGES.popup.chooseFilesFirst);
-        }
-        response = await chrome.runtime.sendMessage({
-          type: MESSAGE_TYPES.importFiles,
-          files: serializedFiles,
-          requestId,
-          sourceUrlHint: String(sourceUrlHint || ""),
-        });
-      }
-      if (shouldRetrySerializedLocalImport(response, files.length)) {
-        const serializedFiles = await serializeLocalFilesForMessage(files);
-        if (serializedFiles.length > 0) {
-          response = await chrome.runtime.sendMessage({
-            type: MESSAGE_TYPES.importFiles,
-            files: serializedFiles,
-            requestId,
-            sourceUrlHint: String(sourceUrlHint || ""),
-          });
-        }
+        throw error;
       }
       if (!response?.ok) {
         await safeLog("popup", "Popup local file import request was rejected", {
