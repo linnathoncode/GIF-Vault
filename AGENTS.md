@@ -10,7 +10,7 @@
 ## Release State
 
 - Branch: `test`
-- Version: `1.7.2`
+- Version: `1.7.3`
 
 ## Project Purpose
 

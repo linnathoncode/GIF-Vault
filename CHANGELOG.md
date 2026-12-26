@@ -4,7 +4,11 @@ All notable project changes are tracked here.
 
 ## Version Includes: NEXT
 
+## Version Includes: v1.7.3
+
 - A one-time popup tip points users to clipboard autofill in Options.
+- Faster media handling: video data moves between the extension's parts in a more compact form, and the library reuses one database connection.
+- X/Twitter post links that include a port are recognized as posts.
 
 ## Version Includes: v1.7.2
 
