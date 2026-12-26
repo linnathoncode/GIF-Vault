@@ -470,7 +470,7 @@ describe("import service long-video gate", () => {
     });
   });
 
-  it("does not retry cancelled URL-based offscreen conversion with bytes", async () => {
+  it("does not retry a cancelled offscreen conversion", async () => {
     let resolveConversion;
     sendMessageMock.mockImplementation(async (message) => {
       if (message?.type === "OFFSCREEN_CONVERT_MP4") {
@@ -495,7 +495,8 @@ describe("import service long-video gate", () => {
         expect.objectContaining({
           type: "OFFSCREEN_CONVERT_MP4",
           requestId: "request-no-cancel-retry",
-          url: "https://video.example.com/clip.mp4",
+          // Already-downloaded bytes travel as base64 instead of a second download by URL.
+          inputBytes: expect.objectContaining({ base64: expect.any(String) }),
         }),
       );
     });

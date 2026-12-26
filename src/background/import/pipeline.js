@@ -29,6 +29,135 @@ function createImportPipeline({
   notifyVaultUpdated,
   raceWithImportAbort,
 }) {
+  const PHASES = {
+    checking: ["checkingMediaSize", "phaseChecking"],
+    converting: ["convertingVideoToGif", "phaseConverting"],
+    saving: ["savingToVault", "phaseSaving"],
+  };
+
+  function reportPhase(progressId, phase) {
+    const [messageKey, phaseKey] = PHASES[phase];
+    return reportProgress(
+      progressId,
+      UI_MESSAGES.import[messageKey],
+      true,
+      "info",
+      UI_MESSAGES.import[phaseKey],
+      { messageKey },
+    );
+  }
+
+  /**
+   * Shared by remote and local imports: video input (mp4/webm) is converted to a
+   * GIF in the offscreen document; anything else passes through unchanged.
+   * `logFields` identifies the source in log entries ("remote" vs "local" flow).
+   */
+  async function convertIfVideo({
+    inputBlob,
+    ext,
+    contentType,
+    convertUrl,
+    flow,
+    logFields,
+    progressId,
+    abortController,
+    gifConversionConfig,
+    ensureImportActive,
+  }) {
+    const isVideo =
+      (contentType || "").startsWith("video/") || ext === "mp4" || ext === "webm";
+    if (!isVideo) {
+      return {
+        blob: inputBlob,
+        mimeType: inputBlob.type || contentType || "image/gif",
+        converted: false,
+      };
+    }
+
+    await reportPhase(progressId, "checking");
+    await safeLog("convert", "Video detected, offscreen conversion requested", {
+      flow,
+      ...logFields,
+      extension: ext,
+      mimeType: contentType || "",
+      size: inputBlob.size,
+    });
+    try {
+      const inputBytes = new Uint8Array(await inputBlob.arrayBuffer());
+      ensureImportActive();
+      await safeLog("import", "Phase transition: checking -> converting", {
+        progressId,
+        flow,
+        ...logFields,
+        inputBytes: inputBytes.byteLength,
+      });
+      await reportPhase(progressId, "converting");
+      const payload = await raceWithImportAbort(
+        convertInOffscreen({
+          url: convertUrl,
+          requestId: progressId,
+          filename: `vault-${Date.now()}.gif`,
+          inputExtension: ext,
+          gifConversion: gifConversionConfig,
+          inputBytes,
+          signal: abortController.signal,
+        }),
+        progressId,
+        abortController,
+      );
+      ensureImportActive();
+      const rebuiltBlob = blobFromConvertedPayload(payload);
+      await safeLog("convert", "Offscreen conversion response received", {
+        flow,
+        converted: Boolean(payload?.converted),
+        mimeType: payload?.mimeType || "",
+        reason: payload?.reason || "",
+        gifByteLength: payload?.gifByteLength || 0,
+        rebuiltBlobSize: rebuiltBlob?.size || 0,
+      });
+      if (!rebuiltBlob || rebuiltBlob.size === 0) {
+        throw new Error(UI_MESSAGES.import.offscreenConversionFailed);
+      }
+      return {
+        blob: rebuiltBlob,
+        mimeType: payload.mimeType || "image/gif",
+        converted: Boolean(payload.converted),
+      };
+    } catch (error) {
+      await safeLog("convert", "Offscreen conversion failed", {
+        flow,
+        error: error?.message || "unknown",
+        extension: ext,
+      });
+      throw new Error(error?.message || UI_MESSAGES.import.offscreenConversionFailed);
+    }
+  }
+
+  /** Writes one vault item (source fields + converted media) and logs it. */
+  async function saveItem(fields, media, { progressId, ensureImportActive, logMessage }) {
+    await reportPhase(progressId, "saving");
+    ensureImportActive();
+    const item = {
+      id: crypto.randomUUID(),
+      ...fields,
+      mimeType: media.mimeType,
+      kind: media.mimeType.startsWith("video/") ? "video" : "image",
+      blob: media.blob,
+      converted: media.converted,
+      savedAt: Date.now(),
+    };
+    await idbSave(item);
+    ensureImportActive();
+    await safeLog("save", logMessage, {
+      id: item.id,
+      kind: item.kind,
+      mimeType: item.mimeType,
+      blobSize: item.blob?.size || 0,
+      converted: item.converted,
+    });
+    return item;
+  }
+
   async function importResolvedMedia({
     sourceUrl,
     resolvedMediaUrl,
@@ -88,130 +217,29 @@ function createImportPipeline({
     }
 
     const ext = extensionFromUrl(finalResponseUrl, inputBlob.type);
-    const isVideoMedia =
-      (inputBlob.type || "").startsWith("video/") ||
-      ext === "mp4" ||
-      ext === "webm";
-
-    let finalBlob = inputBlob;
-    let finalMime = inputBlob.type || "image/gif";
-    let converted = false;
-
-    if (isVideoMedia) {
-      await reportProgress(
-        progressId,
-        UI_MESSAGES.import.checkingMediaSize,
-        true,
-        "info",
-        UI_MESSAGES.import.phaseChecking,
-        { messageKey: "checkingMediaSize" },
-      );
-      await safeLog("convert", "Video detected, offscreen conversion requested", {
-        resolvedMediaUrl,
-        sourceUrl,
-        extension: ext,
-        mimeType: inputBlob.type || "",
-        isTwitterSource: isTwitterUrl(sourceUrl),
-      });
-      try {
-        const inputBytes = new Uint8Array(await inputBlob.arrayBuffer());
-        ensureImportActive();
-        await safeLog("import", "Phase transition: checking -> converting", {
-          progressId,
-          flow: "remote",
-          mediaUrl: resolvedMediaUrl,
-          sourceUrl,
-          inputBytes: inputBytes.byteLength,
-        });
-        await reportProgress(
-          progressId,
-          UI_MESSAGES.import.convertingVideoToGif,
-          true,
-          "info",
-          UI_MESSAGES.import.phaseConverting,
-          { messageKey: "convertingVideoToGif" },
-        );
-        const convertedPayload = await raceWithImportAbort(
-          convertInOffscreen({
-            url: resolvedMediaUrl,
-            requestId: progressId,
-            filename: `vault-${Date.now()}.gif`,
-            inputExtension: ext,
-            gifConversion: gifConversionConfig,
-            inputBytes,
-            signal: abortController.signal,
-          }),
-          progressId,
-          abortController,
-        );
-        ensureImportActive();
-        const rebuiltBlob = blobFromConvertedPayload(convertedPayload);
-        await safeLog("convert", "Offscreen conversion response received", {
-          converted: Boolean(convertedPayload?.converted),
-          mimeType: convertedPayload?.mimeType || "",
-          reason: convertedPayload?.reason || "",
-          hasGifBase64: Boolean(convertedPayload?.gifBase64),
-          gifBase64Length: convertedPayload?.gifBase64
-            ? convertedPayload.gifBase64.length
-            : 0,
-          gifByteLength: convertedPayload?.gifByteLength || 0,
-          hasGifBuffer: Boolean(convertedPayload?.gifBuffer),
-          rebuiltBlobSize: rebuiltBlob?.size || 0,
-        });
-
-        if (rebuiltBlob && rebuiltBlob.size > 0) {
-          finalBlob = rebuiltBlob;
-          finalMime = convertedPayload.mimeType || "image/gif";
-          converted = Boolean(convertedPayload.converted);
-        } else {
-          await safeLog("convert", "Offscreen payload had no usable blob", {
-            mimeType: convertedPayload?.mimeType || "",
-            reason: convertedPayload?.reason || "",
-            extension: ext,
-          });
-          throw new Error(UI_MESSAGES.import.offscreenConversionFailed);
-        }
-      } catch (error) {
-        await safeLog("convert", "Offscreen conversion failed", {
-          error: error?.message || "unknown",
-          extension: ext,
-        });
-        throw new Error(error?.message || UI_MESSAGES.import.offscreenConversionFailed);
-      }
-    }
-
-    await reportProgress(
+    const media = await convertIfVideo({
+      inputBlob,
+      ext,
+      contentType: inputBlob.type,
+      convertUrl: resolvedMediaUrl,
+      flow: "remote",
+      logFields: { resolvedMediaUrl, sourceUrl, isTwitterSource: isTwitterUrl(sourceUrl) },
       progressId,
-      UI_MESSAGES.import.savingToVault,
-      true,
-      "info",
-      UI_MESSAGES.import.phaseSaving,
-      { messageKey: "savingToVault" },
-    );
-    ensureImportActive();
-    const item = {
-      id: crypto.randomUUID(),
-      name: inferName(sourceUrl, resolvedMediaUrl),
-      sourceUrl,
-      mediaUrl: finalResponseUrl,
-      pageUrl: pageUrl || "",
-      mimeType: finalMime,
-      kind: finalMime.startsWith("video/") ? "video" : "image",
-      blob: finalBlob,
-      converted,
-      savedAt: Date.now(),
-    };
-
-    await idbSave(item);
-    ensureImportActive();
-    await safeLog("save", "Media saved to IndexedDB", {
-      id: item.id,
-      kind: item.kind,
-      mimeType: item.mimeType,
-      blobSize: item.blob?.size || 0,
-      converted: item.converted,
+      abortController,
+      gifConversionConfig,
+      ensureImportActive,
     });
-    return item;
+
+    return saveItem(
+      {
+        name: inferName(sourceUrl, resolvedMediaUrl),
+        sourceUrl,
+        mediaUrl: finalResponseUrl,
+        pageUrl: pageUrl || "",
+      },
+      media,
+      { progressId, ensureImportActive, logMessage: "Media saved to IndexedDB" },
+    );
   }
 
   async function importLocalFileMedia({
@@ -243,111 +271,30 @@ function createImportPipeline({
     }
 
     const ext = extensionFromUrl(pseudoUrl, inputBlob.type || contentType);
-    const isVideoMedia =
-      (contentType || "").startsWith("video/") ||
-      ext === "mp4" ||
-      ext === "webm";
-
-    let finalBlob = inputBlob;
-    let finalMime = inputBlob.type || contentType || "image/gif";
-    let converted = false;
-
-    if (isVideoMedia) {
-      await reportProgress(
-        progressId,
-        UI_MESSAGES.import.checkingMediaSize,
-        true,
-        "info",
-        UI_MESSAGES.import.phaseChecking,
-        { messageKey: "checkingMediaSize" },
-      );
-      await safeLog("convert", "Local video detected, offscreen conversion requested", {
-        fileName: localFile.name || "",
-        extension: ext,
-        mimeType: contentType || "",
-        size: inputBlob.size,
-      });
-      try {
-        const inputBytes = new Uint8Array(await inputBlob.arrayBuffer());
-        ensureImportActive();
-        await safeLog("import", "Phase transition: checking -> converting", {
-          progressId,
-          flow: "local",
-          fileName: localFile.name || "",
-          inputBytes: inputBytes.byteLength,
-        });
-        await reportProgress(
-          progressId,
-          UI_MESSAGES.import.convertingVideoToGif,
-          true,
-          "info",
-          UI_MESSAGES.import.phaseConverting,
-          { messageKey: "convertingVideoToGif" },
-        );
-        const convertedPayload = await raceWithImportAbort(
-          convertInOffscreen({
-            url: pseudoUrl,
-            requestId: progressId,
-            filename: `vault-${Date.now()}.gif`,
-            inputExtension: ext,
-            gifConversion: gifConversionConfig,
-            inputBytes,
-            signal: abortController.signal,
-          }),
-          progressId,
-          abortController,
-        );
-        ensureImportActive();
-        const rebuiltBlob = blobFromConvertedPayload(convertedPayload);
-        if (rebuiltBlob && rebuiltBlob.size > 0) {
-          finalBlob = rebuiltBlob;
-          finalMime = convertedPayload.mimeType || "image/gif";
-          converted = Boolean(convertedPayload.converted);
-        } else {
-          throw new Error(UI_MESSAGES.import.offscreenConversionFailed);
-        }
-      } catch (error) {
-        await safeLog("convert", "Local offscreen conversion failed", {
-          error: error?.message || "unknown",
-          extension: ext,
-        });
-        throw new Error(error?.message || UI_MESSAGES.import.offscreenConversionFailed);
-      }
-    }
-
-    await reportProgress(
+    const media = await convertIfVideo({
+      inputBlob,
+      ext,
+      contentType,
+      convertUrl: pseudoUrl,
+      flow: "local",
+      logFields: { fileName: localFile.name || "" },
       progressId,
-      UI_MESSAGES.import.savingToVault,
-      true,
-      "info",
-      UI_MESSAGES.import.phaseSaving,
-      { messageKey: "savingToVault" },
-    );
-    ensureImportActive();
-    const item = {
-      id: crypto.randomUUID(),
-      name: inferNameFromLocalFile(localFile.name),
-      sourceUrl: String(sourceUrlHint || "").trim(),
-      mediaUrl: "",
-      localPath: String(localFile.localPath || "").trim(),
-      pageUrl: "",
-      mimeType: finalMime,
-      kind: finalMime.startsWith("video/") ? "video" : "image",
-      blob: finalBlob,
-      converted,
-      savedAt: Date.now(),
-    };
-
-    await idbSave(item);
-    ensureImportActive();
-    await safeLog("save", "Local media saved to IndexedDB", {
-      id: item.id,
-      kind: item.kind,
-      mimeType: item.mimeType,
-      blobSize: item.blob?.size || 0,
-      converted: item.converted,
+      abortController,
+      gifConversionConfig,
+      ensureImportActive,
     });
-    return item;
+
+    return saveItem(
+      {
+        name: inferNameFromLocalFile(localFile.name),
+        sourceUrl: String(sourceUrlHint || "").trim(),
+        mediaUrl: "",
+        localPath: String(localFile.localPath || "").trim(),
+        pageUrl: "",
+      },
+      media,
+      { progressId, ensureImportActive, logMessage: "Local media saved to IndexedDB" },
+    );
   }
 
   async function rollbackSavedItems(savedItems) {

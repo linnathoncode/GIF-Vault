@@ -1,0 +1,3 @@
+old    1 MB      683 ms  wire   12.5 MB
+old    8 MB     7482 ms  wire  107.5 MB
+old   30 MB   (stopped after 10 min; wire ~400 MB, over the 64 MB message cap)

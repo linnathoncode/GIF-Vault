@@ -7,12 +7,13 @@ import { OFFSCREEN } from "../../lib/settings.js";
 import { safeLog } from "../../lib/log.js";
 import { UI_MESSAGES } from "../../lib/messages.js";
 import { MESSAGE_TYPES } from "../../lib/protocol.js";
+import {
+  RUNTIME_MESSAGE_SAFE_MAX_BYTES,
+  encodeBytesForMessage,
+  encodedMessageByteLength,
+} from "../../lib/byte-transport.js";
 import { mediaTooLargeMessage, resolveMaxDownloadBytes } from "./media-utils.js";
 
-const RUNTIME_MESSAGE_MAX_BYTES = 64 * 1024 * 1024;
-const RUNTIME_MESSAGE_OVERHEAD_BYTES = 512 * 1024;
-const RUNTIME_MESSAGE_SAFE_MAX_BYTES =
-  RUNTIME_MESSAGE_MAX_BYTES - RUNTIME_MESSAGE_OVERHEAD_BYTES;
 let offscreenPrewarmIssued = false;
 
 async function ensureOffscreenDocument() {
@@ -36,7 +37,7 @@ function kickOffOffscreenPrewarm() {
   offscreenPrewarmIssued = true;
   void chrome.runtime
     .sendMessage({
-      type: "OFFSCREEN_PREWARM",
+      type: MESSAGE_TYPES.offscreenPrewarm,
     })
     .catch(() => {
       // Offscreen document may still be spinning up; conversion path lazily
@@ -60,19 +61,15 @@ async function convertInOffscreen({
   const canUseUrlFallback = isHttpUrl(url) && !isLocalPseudoUrl(url);
   const inputBytesLength = binaryPayloadByteLength(inputBytes);
   const exceedsMessageBudget =
-    inputBytesLength > 0 && inputBytesLength > RUNTIME_MESSAGE_SAFE_MAX_BYTES;
+    inputBytesLength > 0 &&
+    encodedMessageByteLength(inputBytesLength) > RUNTIME_MESSAGE_SAFE_MAX_BYTES;
 
-  const preferUrlTransport = canUseUrlFallback;
-  let includeInputBytes =
-    hasInputBytes &&
-    !preferUrlTransport &&
-    !(exceedsMessageBudget && canUseUrlFallback);
-  if (preferUrlTransport && hasInputBytes) {
-    await safeLog("convert", "Using URL transport for offscreen conversion", {
-      inputBytesLength,
-      reason: "avoid_runtime_message_binary_serialization",
-    });
-  }
+  // Bytes we already downloaded go over as base64 (cheap since the wire-format change).
+  // The URL is only for payloads too big for a message: refetching it downloads the media
+  // a second time, skips the size cap the background enforced, and may hit an expired URL.
+  let includeInputBytes = hasInputBytes && !(exceedsMessageBudget && canUseUrlFallback);
+  let encodedInput = null;
+  const wireBytes = () => (encodedInput ??= encodeBytesForMessage(inputBytes));
   if (hasInputBytes && exceedsMessageBudget && canUseUrlFallback) {
     await safeLog("convert", "Skipping input bytes payload for offscreen conversion", {
       inputBytesLength,
@@ -84,13 +81,13 @@ async function convertInOffscreen({
   let response;
   try {
     response = await chrome.runtime.sendMessage({
-      type: "OFFSCREEN_CONVERT_MP4",
+      type: MESSAGE_TYPES.offscreenConvertMp4,
       ...(includeInputBytes ? {} : { url }),
       requestId,
       filename,
       inputExtension,
       gifConversion,
-      ...(includeInputBytes ? { inputBytes } : {}),
+      ...(includeInputBytes ? { inputBytes: wireBytes() } : {}),
     });
     throwIfConversionAborted(signal);
   } catch (error) {
@@ -107,7 +104,7 @@ async function convertInOffscreen({
       includeInputBytes = false;
       try {
         response = await chrome.runtime.sendMessage({
-          type: "OFFSCREEN_CONVERT_MP4",
+          type: MESSAGE_TYPES.offscreenConvertMp4,
           url,
           requestId,
           filename,
@@ -147,18 +144,18 @@ async function convertInOffscreen({
     if (isTerminatedOffscreenResponse(response)) {
       throw new Error(UI_MESSAGES.import.importTerminatedError);
     }
-    if (!includeInputBytes && hasInputBytes) {
+    if (!includeInputBytes && hasInputBytes && !exceedsMessageBudget) {
       await safeLog("convert", "URL-based offscreen conversion failed; retrying with bytes", {
         inputBytesLength,
         error: response?.error || "unknown",
       });
       response = await chrome.runtime.sendMessage({
-        type: "OFFSCREEN_CONVERT_MP4",
+        type: MESSAGE_TYPES.offscreenConvertMp4,
         requestId,
         filename,
         inputExtension,
         gifConversion,
-        inputBytes,
+        inputBytes: wireBytes(),
       });
       throwIfConversionAborted(signal);
     }

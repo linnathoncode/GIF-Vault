@@ -3,17 +3,21 @@ import { normalizeRuntimeConfig } from "../lib/runtime-config.js";
 import { safeLog } from "../lib/log.js";
 import { UI_MESSAGES } from "../lib/messages.js";
 import { initializeI18n } from "../lib/i18n.js";
-import { MESSAGE_TYPES } from "../lib/protocol.js";
+import { MESSAGE_TYPES, isRuntimeMessage, isTrustedRuntimeSender } from "../lib/protocol.js";
+import {
+  RUNTIME_MESSAGE_SAFE_MAX_BYTES,
+  bytesToBase64,
+  decodeBytesFromMessage,
+  isBase64BytePayload,
+  isSerializedByteObject,
+} from "../lib/byte-transport.js";
+import { mediaTooLargeMessage } from "../lib/media-limits.js";
 import { FFmpeg } from "../vendor/@ffmpeg/ffmpeg/esm/index.js";
 import { fetchFile } from "../vendor/@ffmpeg/util/esm/index.js";
 
 const ffmpeg = new FFmpeg();
 let ffmpegLoadPromise = null;
 let activeConversionRequestId = "";
-const RUNTIME_MESSAGE_MAX_BYTES = 64 * 1024 * 1024;
-const RUNTIME_MESSAGE_OVERHEAD_BYTES = 512 * 1024;
-const RUNTIME_MESSAGE_SAFE_MAX_BYTES =
-  RUNTIME_MESSAGE_MAX_BYTES - RUNTIME_MESSAGE_OVERHEAD_BYTES;
 const BASE64_TRANSPORT_SAFE_MAX_BYTES = Math.floor(
   (RUNTIME_MESSAGE_SAFE_MAX_BYTES * 3) / 4,
 );
@@ -27,89 +31,10 @@ ffmpeg.on("log", ({ message }) => {
   }
 });
 
-function isTrustedRuntimeSender(sender) {
-  return Boolean(sender && sender.id === chrome.runtime.id);
-}
-
-function isRuntimeMessage(message) {
-  return Boolean(message) && typeof message === "object" && !Array.isArray(message);
-}
-
-function parseSerializedByteObjectMeta(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value) || value instanceof Blob) {
-    return null;
-  }
-
-  const hasExplicitLength = Object.prototype.hasOwnProperty.call(value, "length");
-  const explicitLength = hasExplicitLength ? Number(value.length) : -1;
-  if (hasExplicitLength && (!Number.isInteger(explicitLength) || explicitLength < 0)) {
-    return null;
-  }
-
-  const allowedMetaKeys = new Set([
-    "length",
-    "byteLength",
-    "byteOffset",
-    "BYTES_PER_ELEMENT",
-    "buffer",
-  ]);
-  let byteEntryCount = 0;
-  let maxIndex = -1;
-  for (const [key, byteValue] of Object.entries(value)) {
-    if (allowedMetaKeys.has(key)) {
-      continue;
-    }
-    if (!/^(0|[1-9]\d*)$/.test(key)) {
-      return null;
-    }
-    const index = Number(key);
-    if (!Number.isInteger(byteValue) || byteValue < 0 || byteValue > 255) {
-      return null;
-    }
-    byteEntryCount += 1;
-    maxIndex = Math.max(maxIndex, index);
-  }
-
-  if (hasExplicitLength) {
-    if (explicitLength === 0) {
-      return byteEntryCount === 0 ? { length: 0 } : null;
-    }
-    if (byteEntryCount !== explicitLength || maxIndex !== explicitLength - 1) {
-      return null;
-    }
-    return { length: explicitLength };
-  }
-
-  if (byteEntryCount === 0) {
-    return null;
-  }
-  const inferredLength = maxIndex + 1;
-  if (byteEntryCount !== inferredLength) {
-    return null;
-  }
-  return { length: inferredLength };
-}
-
-function isSerializedByteObject(value) {
-  return Boolean(parseSerializedByteObjectMeta(value));
-}
-
-function deserializeSerializedByteObject(value) {
-  const meta = parseSerializedByteObjectMeta(value);
-  if (!meta) {
-    return null;
-  }
-
-  const bytes = new Uint8Array(meta.length);
-  for (let i = 0; i < meta.length; i += 1) {
-    bytes[i] = Number(value[i] || 0);
-  }
-  return bytes;
-}
-
 function isBinaryInput(value) {
   return (
     value == null ||
+    isBase64BytePayload(value) ||
     isSerializedByteObject(value) ||
     value instanceof Uint8Array ||
     value instanceof ArrayBuffer ||
@@ -118,7 +43,7 @@ function isBinaryInput(value) {
 }
 
 function isProbeMessage(message) {
-  if (!isRuntimeMessage(message) || message.type !== "OFFSCREEN_PROBE_VIDEO_DURATION") {
+  if (!isRuntimeMessage(message) || message.type !== MESSAGE_TYPES.offscreenProbeVideoDuration) {
     return false;
   }
 
@@ -139,7 +64,7 @@ function isProbeMessage(message) {
 }
 
 function isConvertMessage(message) {
-  if (!isRuntimeMessage(message) || message.type !== "OFFSCREEN_CONVERT_MP4") {
+  if (!isRuntimeMessage(message) || message.type !== MESSAGE_TYPES.offscreenConvertMp4) {
     return false;
   }
 
@@ -168,7 +93,7 @@ function isConvertMessage(message) {
 function isPrewarmMessage(message) {
   return (
     isRuntimeMessage(message) &&
-    message.type === "OFFSCREEN_PREWARM"
+    message.type === MESSAGE_TYPES.offscreenPrewarm
   );
 }
 
@@ -185,7 +110,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
 
-  if (message.type === "OFFSCREEN_PROBE_VIDEO_DURATION") {
+  if (message.type === MESSAGE_TYPES.offscreenProbeVideoDuration) {
     if (!isProbeMessage(message)) {
       return;
     }
@@ -207,7 +132,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === "OFFSCREEN_CONVERT_MP4") {
+  if (message.type === MESSAGE_TYPES.offscreenConvertMp4) {
     if (!isConvertMessage(message)) {
       return;
     }
@@ -337,7 +262,7 @@ async function convertMp4ToGif(message) {
         throw new Error(mediaTooLargeMessage(maxOutputBytes));
       }
 
-      const gifBase64 = uint8ToBase64(outputData);
+      const gifBase64 = bytesToBase64(outputData);
       await safeLog("offscreen", "ffmpeg conversion finished", {
         requestId: String(message?.requestId || ""),
         attempt,
@@ -433,7 +358,7 @@ async function getInputData(message) {
       inputBytes.byteLength,
     );
   }
-  const deserializedBytes = deserializeSerializedByteObject(inputBytes);
+  const deserializedBytes = decodeBytesFromMessage(inputBytes);
   if (deserializedBytes) {
     return deserializedBytes;
   }
@@ -508,20 +433,6 @@ function buildConversionFilter(profile) {
   return `fps=${profile.fps},scale=${scaleFilter},split[s0][s1];[s0]palettegen=max_colors=${profile.maxColors}:stats_mode=full[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle`;
 }
 
-function mediaTooLargeMessage(maxBytes) {
-  const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
-  return UI_MESSAGES.import.mediaTooLarge(maxMb);
-}
-
-function uint8ToBase64(bytes) {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-}
 
 function resolveImportProgressText(messageKey, messageArgs) {
   const template = UI_MESSAGES.import?.[messageKey];

@@ -1,0 +1,5 @@
+new    1 MB        2 ms  wire    1.3 MB
+new    8 MB       16 ms  wire   10.7 MB
+new   30 MB       57 ms  wire   40.0 MB
+floor   8 MB     13 ms (JSON copy only)
+floor  30 MB     51 ms (JSON copy only)

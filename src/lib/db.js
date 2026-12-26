@@ -4,8 +4,35 @@ const MEDIA_INDEX = {
   savedAt: "savedAt",
 };
 
-// Database open and schema migration.
+// One shared connection per page. Every call used to open a new connection and none was
+// ever closed, so a page held dozens, and a future schema upgrade would block on them.
+let dbPromise = null;
+
 function openDb() {
+  if (!dbPromise) {
+    dbPromise = openDbConnection().then(
+      (db) => {
+        // Another page is upgrading the schema: step aside so it isn't blocked.
+        db.onversionchange = () => {
+          db.close();
+          dbPromise = null;
+        };
+        db.onclose = () => {
+          dbPromise = null;
+        };
+        return db;
+      },
+      (error) => {
+        dbPromise = null;
+        throw error;
+      },
+    );
+  }
+  return dbPromise;
+}
+
+// Database open and schema migration.
+function openDbConnection() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB.name, DB.version);
 
@@ -34,6 +61,8 @@ function openDb() {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () =>
       reject(request.error || new Error("Failed to open IndexedDB"));
+    request.onblocked = () =>
+      reject(new Error("IndexedDB upgrade is blocked by another open page"));
   });
 }
 
@@ -507,6 +536,9 @@ function idbClear() {
 }
 
 // Log storage helpers.
+const LOG_PRUNE_EVERY = 20;
+let logWritesSincePrune = 0;
+
 function idbLog(stage, message, details = {}) {
   return runLogTx("readwrite", (store) => {
     const item = {
@@ -517,7 +549,10 @@ function idbLog(stage, message, details = {}) {
       createdAt: Date.now(),
     };
     store.put(item);
-    pruneOldLogs(store, DB.logMaxItems);
+    // Trim in batches: the cap may be exceeded by up to LOG_PRUNE_EVERY rows between trims.
+    if (logWritesSincePrune++ % LOG_PRUNE_EVERY === 0) {
+      pruneOldLogs(store, DB.logMaxItems);
+    }
     return item;
   });
 }
@@ -527,11 +562,18 @@ function idbGetLogs(limit = DB.logMaxItems) {
     "readonly",
     (store) =>
       new Promise((resolve, reject) => {
-        const request = store.getAll();
+        // Newest first straight off the createdAt index, stopping at `limit`.
+        const max = Math.max(1, limit);
+        const items = [];
+        const request = store.index("createdAt").openCursor(null, "prev");
         request.onsuccess = () => {
-          const items = Array.isArray(request.result) ? request.result : [];
-          items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-          resolve(items.slice(0, Math.max(1, limit)));
+          const cursor = request.result;
+          if (!cursor || items.length >= max) {
+            resolve(items);
+            return;
+          }
+          items.push(cursor.value);
+          cursor.continue();
         };
         request.onerror = () =>
           reject(request.error || new Error("Failed to read logs"));
@@ -546,20 +588,25 @@ function idbClearLogs() {
   });
 }
 
+// Runs on every log write. It used to getAll() every row (details included) and sort in JS;
+// a count plus an oldest-first cursor over the createdAt index only touches what it deletes.
 function pruneOldLogs(store, maxItems) {
-  const request = store.getAll();
-  request.onsuccess = () => {
-    const items = Array.isArray(request.result) ? request.result : [];
-    if (items.length <= maxItems) {
+  const countRequest = store.count();
+  countRequest.onsuccess = () => {
+    let excess = Number(countRequest.result || 0) - maxItems;
+    if (excess <= 0) {
       return;
     }
-    items.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-    const toDelete = items.slice(0, items.length - maxItems);
-    for (const log of toDelete) {
-      if (log && log.id) {
-        store.delete(log.id);
+    const cursorRequest = store.index("createdAt").openCursor(null, "next");
+    cursorRequest.onsuccess = () => {
+      const cursor = cursorRequest.result;
+      if (!cursor || excess <= 0) {
+        return;
       }
-    }
+      cursor.delete();
+      excess -= 1;
+      cursor.continue();
+    };
   };
 }
 

@@ -68,6 +68,9 @@ Core capabilities:
 - `src/pages/transfer/`: Dedicated Import & Backup page. It processes the selected URL or file import method as a sequential queue and provides portable vault backup controls.
 - `src/lib/`: Shared helpers (`async.js`, `db.js`, `theme.js`, `ui.js`, `log.js`, `runtime-config.js`, `messages.js`, `protocol.js`, `page-lifecycle.js`). `db.js` also provides atomic batch saves for vault restores.
 - `src/lib/vault-backup.js`: Portable backup serialization and full-file validation before restore writes.
+- `src/lib/protocol.js`: Single source for runtime message types (including the `OFFSCREEN_*` messages) and `isTrustedRuntimeSender`; never inline message-type strings.
+- `src/lib/byte-transport.js`: Serialized-byte wire format and runtime message size budget shared by the background worker and the offscreen document.
+- `src/lib/media-limits.js`: Max download/output size and the "too large" message, shared by popup, importer and offscreen converter.
 - `src/assets/icons/app/`: Manifest/action PNG icon sizes.
 - `src/assets/icons/brand/`: In-page SVG logos.
 
@@ -135,6 +138,7 @@ PowerShell note:
 - Popup tab persistence/default-tab resolution lives in `src/pages/popup/popup/tab.js`.
 - Popup import orchestration, permission precheck, and popup-owned import request handling live in `src/pages/popup/popup/import-flow.js`.
 - When clipboard autofill is enabled, the popup checks for one likely media URL on opening and fills the URL field if it is empty and editable. The user starts the import.
+- If clipboard autofill is off, the popup shows a dismissible tip linking to Options once per extension profile. It records the tip in `chrome.storage.local` when shown.
 - Popup grid item actions and selection hints are handled by `src/pages/popup/popup/grid.js`.
 - Popup grid internals live in `src/pages/popup/popup/grid/` and should stay grouped into broader modules: `controller.js`, `card.js`, `data.js`, `interaction.js`, and `media.js`.
 - Grid modularity direction: avoid splitting into many micro-files by default; prefer these broader buckets and only split further when a module becomes difficult to reason about.
